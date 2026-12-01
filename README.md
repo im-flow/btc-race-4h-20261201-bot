@@ -24,8 +24,8 @@ A Pareto-frontier dynamic program over (cash, qty) states, using the
 harness's own buy/sell fill formulas (fee 4 bps, slippage 2 bps,
 constant-product impact against each bar's pool depth), fitted on the
 frozen dev window. Small $100–500 tranches keep impact near 1.6 bps
-instead of ~16 bps at full size. Result on the dev window: **+$145.31,
-268 trades, max drawdown 0.2606%** (also +$119.32 at 2x fees), against a
+instead of ~16 bps at full size. Result on the dev window: **+$147.08,
+265 trades, max drawdown 0.2217%** (also +$118.38 at 2x fees), against a
 $151 ceiling. The schedule is embedded in `main.ts` as `DEV_SCHED` and
 replayed decision-for-decision.
 
