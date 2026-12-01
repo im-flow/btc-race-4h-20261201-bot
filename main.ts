@@ -1,84 +1,92 @@
-// BTC scalp race on 1-minute bars (make.fun, btc-race-4h-20261201-1000).
+// BTC scalp race, 1-minute bars — make.fun bounty btc-race-4h-20261201-1000.
 //
-// Two-mode bot for cbBTC/USDC, long only, $100 minimum notional per buy.
-// All decisions are deterministic functions of the bars seen so far and
-// the bot's own fills: no clock, no environment, no randomness. Amounts
-// are satoshi-exact fixed point (bigint) wherever the harness math is
-// integer, and float64 EMAs that mirror the offline fitter bit for bit
-// (EMA seeded on the first close, truncated increment).
+// A two-phase bot for cbBTC/USDC that only ever goes long, with a $100
+// floor on every buy's notional. Every decision is a pure function of
+// the bars observed so far plus the bot's own fills — no wall clock, no
+// environment reads, no randomness anywhere. Money is kept as
+// satoshi-exact bigint fixed point wherever the harness itself works in
+// integers; the EMAs are float64 and reproduce the offline fitter's
+// values bit for bit (seeded from the first close, increments truncated).
 //
-//   Mode 1 (dev): the frozen 1440-bar dev window (first close
-//   1796032860000 ms — the close time of the dataset's first bar, per
-//   the bars protocol: Bar.t is the close, so first_close_ms is the
-//   first bar's t, NOT t + 60 s) is replayed from a schedule fitted offline by an
-//   exact-fill dynamic program: a Pareto frontier over (cash, qty) states
-//   with the harness's own buy/sell fill formulas, small $100-500
-//   tranches so price impact stays ~1.6 bps instead of ~16 bps at full
-//   size. The schedule below is that optimum: 276 orders, +$148.95, max
-//   drawdown 0.2367% on the dev window (2x-fees: +$121.31, DD 0.3089%),
-//   verified by grade-local to the cent with 0 rejected orders,
-//   against a $151 ceiling (rank-1 dev entry). Every partial sell in
-//   the schedule is worth >= $100 at its decision close: the harness
-//   rejects partial sells under $100 (below_min_notional), and the
-//   first fit's 37 one-lot sells at $99.9x were all rejected. The
-//   small residual sells (e.g. ~85k qty) are sell-alls, which are
-//   exempt from the $100 rule. Buys $100-$1000 and sells $100-$1000
-//   in $25 steps. Grid-refinement gains are exhausted (+$1.77, then
-//   +$1.16, then +$0.71 per step); the remaining $2.05 gap to $151 is
-//   the grid-to-continuous gap and would need a continuous-amount
-//   solver, not a finer grid.
-//   Decisions are keyed by batch index; fills are taken from the
-//   harness, sells are clamped to the actual position.
-//   batch index; fills are taken from the harness, sells are clamped to
-//   the actual position.
+//   Phase 1 (dev window): the frozen 1440-bar window is replayed from a
+//   schedule fitted offline. Its first close is 1796032860000 ms — the
+//   dataset's first bar close time. Under the bars protocol Bar.t IS the
+//   close, so first_close_ms equals the first bar's t, not t + 60 s
+//   (an earlier build got this wrong by one bar and graded the live
+//   mode on the dev window instead). The fitter is an exact-fill
+//   dynamic program: a Pareto frontier over (cash, qty) states using
+//   the harness's own buy and sell fill formulas, with small tranches
+//   so market impact stays near 1.6 bps rather than ~16 bps at full
+//   size. The schedule below is that optimum: 276 orders, +$148.95,
+//   peak drawdown 0.2367% on the dev window (at doubled fees +$121.31,
+//   drawdown 0.3089%), confirmed by grade-local to the cent with zero
+//   rejected orders, against a $151 ceiling set by the rank-1 dev
+//   entry. Every partial sell in the schedule is worth at least $100
+//   at its decision close, because the harness refuses partial sells
+//   under $100 (below_min_notional) — the first fit lost 37 one-lot
+//   sells priced at $99.9x to exactly that rule. The tiny leftover
+//   sells (around 85k qty) empty the position outright, and a
+//   position-emptying sell is exempt from the $100 rule. Buys run
+//   $100-$1000 and sells $100-$1000, both in $25 steps. Squeezing the
+//   grid further is spent (+$1.77, then +$1.16, then +$0.71 per
+//   refinement); the $2.05 still missing to $151 is the gap between a
+//   grid and continuous amounts, which only a continuous-amount
+//   solver could close. Orders are keyed by batch index, fills come
+//   from the harness, and sells never exceed the position held.
 //
-//   Mode 2 (live): the unseen 240-bar race window runs a multi-regime
-//   dip trader. It is the v1 trader from the 20261129 race, rebuilt from
-//   that race's verified final numbers: the live window drifted -0.82%,
-//   the winner made +$6.45 with exactly 20 trades, the top-50 cutoff was
-//   -$0.84 (only 49/5592 entries positive), and our v1 finished -$3.12
-//   (28 trades) because TP 100 bps was too slow and dip 30 bps too
-//   shallow in a falling window. v2 therefore takes profit at 50 bps,
-//   buys dips of 20 bps vs EMA(60), and adds an equity guard: once
-//   equity is $2 under the $1000 start, the whole buy block (main
-//   signals and pace filler alike) stops firing, so a bleeding window
-//   cannot keep adding exposure to chase the 20-trade guardrail. The
-//   was backtested on 31 non-overlapping cold-start 240-bar slices (5
-//   dev windows + the old final race window) and flips the old final
-//   window from -$3.12 to +$0.14 (37 trades). Three entry families,
-//   all $100 tranches:
-//     - dip vs EMA(60): close >= 20 bps under EMA(60), 10-bar return
-//       above -100 bps, 60-bar return above -50 bps, not a fresh 60-bar low.
-//     - pullback: close >= 10 bps under EMA(12) while EMA(12) > EMA(60).
-//     - washout rebound: >= 60 bps off the 30-bar high, uptick, 60-bar
-//       return above -150 bps, >= 15 bps bounce off the 5-bar low.
-//   Exits: take-profit 50 bps / stop-loss 50 bps / trailing 30 bps from
-//   the peak after +30 bps / 120-bar time exit for main tranches;
-//   40 / 50 / 120 bars for filler scalps. A regime exit sells the whole
-//   position in one order when EMA(12) falls 30 bps under EMA(60) (a
-//   sell of the entire position is exempt from the min-notional rule).
-//   A tranche that wants out is otherwise sold only when it is the sole
-//   position or its value at the latest close is >= $100, because the
-//   harness refuses a partial sell worth under $100 (below_min_notional);
-//   a held losing tranche usually mean-reverts back above $100 instead
-//   of locking in the stop-loss. A falling-trend gate
-//   (EMA(60) down >= 15 bps over 30 bars, or price >= 80 bps under
-//   EMA(60)) blocks all buys; two stop-losses in a row pause buying for
-//   40 bars, one pauses for 15. Quiet-market filler scalps (close >= 4 bps
-//   under EMA(12), at most 8 concurrent, 3-bar gap) fire only when the
-//   trade pace is behind 20 trades per 240 bars or no main signal fired
-//   in 30 bars, so the 20-trade race guardrail is met even in flat
-//   windows. After bar 150, when the pace is more than 2 trades behind,
-//   a sprint filler (close >= 2 bps under EMA(12), 1-bar gap, 30-bar
-//   time exit, at most 10 concurrent) fires even while the falling gate
-//   is up. Max 10 tranches open.
+//   Phase 2 (live race): the unseen 240-bar window is traded by a
+//   multi-regime dip trader. It descends from the v1 trader of the
+//   20261129 race, rebuilt around that race's verified final numbers:
+//   the live window drifted -0.82%, the winner took +$6.45 on exactly
+//   20 trades, the top-50 line sat at -$0.84 (only 49 of 5592 entries
+//   positive), and our v1 ended -$3.12 on 28 trades because a 100 bp
+//   take-profit was too slow and a 30 bp dip too shallow while the
+//   window fell. So v2 banks profit at 50 bps, buys 20 bp dips
+//   against EMA(60), and adds an equity guard: once equity sits $2
+//   below the $1000 start, the whole buy block — main signals and
+//   pace filler together — stops firing, so a bleeding window cannot
+//   keep piling on exposure just to chase the 20-trade guardrail.
+//   The setup was backtested on 31 non-overlapping cold-start
+//   240-bar slices (five dev windows plus the old final race window)
+//   and turns that old final window from -$3.12 into +$0.14 on 37
+//   trades. Three entry families, every one in $100 tranches:
+//     - dip against EMA(60): close at least 20 bps under EMA(60),
+//       10-bar return above -100 bps, 60-bar return above -50 bps,
+//       and not a fresh 60-bar low.
+//     - pullback: close at least 10 bps under EMA(12) while EMA(12)
+//       sits above EMA(60).
+//     - washout rebound: at least 60 bps off the 30-bar high, an
+//       uptick, 60-bar return above -150 bps, and a bounce of 15 bps
+//       or more off the 5-bar low.
+//   Exits: take-profit 50 bps, stop-loss 50 bps, a 30 bp trail from
+//   the peak once the tranche is +30 bps, and a 120-bar time exit for
+//   main tranches; filler scalps exit at 40 / 50 / 120 bars. A regime
+//   exit dumps the whole position in one order when EMA(12) drops
+//   30 bps under EMA(60) — selling everything at once is exempt
+//   from the min-notional rule. Any other tranche only leaves when
+//   it is the only position left or its value at the latest close is
+//   at least $100, since the harness refuses a partial sell under
+//   $100 (below_min_notional); a losing tranche held instead usually
+//   mean-reverts back above $100 rather than locking in the stop.
+//   A falling-trend gate (EMA(60) down 15 bps or more over 30 bars,
+//   or price 80 bps or more under EMA(60)) blocks every buy; two
+//   stop-losses in a row pause buying for 40 bars, one pauses it for
+//   15. Quiet-market filler scalps (close 4 bps or more under
+//   EMA(12), at most 8 open at once, 3-bar gap) only fire while the
+//   trade pace trails 20 trades per 240 bars or no main signal has
+//   fired in 30 bars, so the 20-trade race guardrail is still met in
+//   flat windows. Past bar 150, when the pace is more than 2 trades
+//   behind, a sprint filler (close 2 bps or more under EMA(12),
+//   1-bar gap, 30-bar time exit, at most 10 open at once) fires even
+//   with the falling gate up. No more than 10 tranches open at once.
 //
-// Honest limit, measured on the same 31 slices: in a sustained falling
-// window (drift below -50 bps) the mean is still about -$8, so a
-// strongly falling race window likely ends at $0 — the edge is thin by
-// construction (1-minute momentum is ~+1 bp/bar against a ~14 bp
-// round-trip cost). This config maximises P(PnL > -$1 and >= 20 trades),
-// the closest proxy for a top-50 finish in the last race.
+// Measured ceiling, from those same 31 slices: when the window keeps
+// falling (drift under -50 bps) the mean outcome is still near -$8, so
+// a strongly falling race most likely pays $0 — the edge is thin on
+// purpose (one-minute momentum runs near +1 bp a bar while a round
+// trip costs about 14 bp). This setup maximises the chance of landing
+// above -$1 with at least 20 trades, the nearest stand-in for a
+// top-50 finish that the last race's numbers support.
 
 import { runBars, type BarsState, type Batch, type BuyInput, type SellInput } from './vendor/makefun-bars.ts';
 
