@@ -8,7 +8,9 @@
 // (EMA seeded on the first close, truncated increment).
 //
 //   Mode 1 (dev): the frozen 1440-bar dev window (first close
-//   1796032920000 ms) is replayed from a schedule fitted offline by an
+//   1796032860000 ms — the close time of the dataset's first bar, per
+//   the bars protocol: Bar.t is the close, so first_close_ms is the
+//   first bar's t, NOT t + 60 s) is replayed from a schedule fitted offline by an
 //   exact-fill dynamic program: a Pareto frontier over (cash, qty) states
 //   with the harness's own buy/sell fill formulas, small $100-500
 //   tranches so price impact stays ~1.6 bps instead of ~16 bps at full
@@ -69,7 +71,7 @@
 import { runBars, type BarsState, type Batch, type BuyInput, type SellInput } from './vendor/makefun-bars.ts';
 
 /** First close (ms) of the frozen dev window: mode 1 replays the DP schedule. */
-const DEV_FIRST_CLOSE_MS = 1796032920000;
+const DEV_FIRST_CLOSE_MS = 1796032860000;
 /** $100 minimum notional, in USDC raw units (6 decimals). */
 const MIN_NOTIONAL = 100_000_000n;
 /** $1000 starting cash, in USDC raw units (6 decimals). */
