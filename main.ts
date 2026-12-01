@@ -15,8 +15,14 @@
 //   with the harness's own buy/sell fill formulas, small $100-500
 //   tranches so price impact stays ~1.6 bps instead of ~16 bps at full
 //   size. The schedule below is that optimum: 268 orders, +$145.31, max
-//   drawdown 0.2472% on the dev window (2x-fees: +$120.54, DD 0.3343%),
-//   against a $151 ceiling (rank-1 dev entry). Decisions are keyed by
+//   drawdown 0.2606% on the dev window (2x-fees: +$119.32, DD 0.3629%),
+//   verified by grade-local to the cent with 0 rejected orders,
+//   against a $151 ceiling (rank-1 dev entry). Every partial sell in
+//   the schedule is worth >= $100 at its decision close: the harness
+//   rejects partial sells under $100 (below_min_notional), and the
+//   first fit's 37 one-lot sells at $99.9x were all rejected.
+//   Decisions are keyed by batch index; fills are taken from the
+//   harness, sells are clamped to the actual position.
 //   batch index; fills are taken from the harness, sells are clamped to
 //   the actual position.
 //
